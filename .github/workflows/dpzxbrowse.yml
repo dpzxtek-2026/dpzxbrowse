@@ -1,4 +1,4 @@
-name: Build DpzxBrowse (Linux .deb)
+name: Build DpzxBrowse BUILD
 
 on:
   workflow_dispatch:
@@ -44,7 +44,6 @@ jobs:
       - name: Download & Patch Chromium Source
         run: |
           mkdir -p build/src build/download_cache
-          # Zoek automatisch het juiste downloads.ini bestand in de repo
           DL_INI=$(find . -maxdepth 3 -name "downloads.ini" | head -n 1)
           echo "Using downloads file: $DL_INI"
           python3 utils/downloads.py retrieve -i "$DL_INI" -c build/download_cache
@@ -63,10 +62,8 @@ jobs:
 
       - name: Apply DpzxBrowse Branding (Name & Custom Logo)
         run: |
-          # 1. Naam veranderen naar DpzxBrowse
           sed -i 's/>Chromium</>DpzxBrowse</g' build/src/chrome/app/chromium_strings.grd
 
-          # 2. Custom logo inbakken als logo.png aanwezig is in de hoofdmap
           if [ -f "logo.png" ]; then
             echo "Custom logo.png gevonden! Iconen genereren..."
             for size in 16 24 32 48 64 128 256; do
@@ -94,7 +91,8 @@ jobs:
           EOF
 
           cd build/src
-          python3 tools/gn/bootstrap/bootstrap.py --gn-gen-args="$(cat out/Default/args.gn)"
+          CC=clang CXX=clang++ python3 tools/gn/bootstrap/bootstrap.py --gn-gen-args="$(cat out/Default/args.gn)" --skip-generate-buildfiles
+          ./out/Release/gn gen out/Default
           ninja -C out/Default chrome chrome_sandbox
 
       - name: Build .deb Package for Linux Mint / Ubuntu / Debian
@@ -107,7 +105,6 @@ jobs:
           mkdir -p "$PKG_DIR/usr/share/applications"
           mkdir -p "$PKG_DIR/usr/share/pixmaps"
 
-          # Kopieer gebouwde browserbestanden
           cp -r build/src/out/Default/chrome \
                 build/src/out/Default/*.pak \
                 build/src/out/Default/*.bin \
@@ -124,17 +121,14 @@ jobs:
           mv "$PKG_DIR/opt/dpzxbrowse/chrome" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
           chmod +x "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
 
-          # Symlink zodat je 'dpzxbrowse' in de terminal kunt typen
           ln -s /opt/dpzxbrowse/dpzxbrowse "$PKG_DIR/usr/bin/dpzxbrowse"
 
-          # Startmenu icoon kopiëren
           if [ -f "logo.png" ]; then
             cp logo.png "$PKG_DIR/usr/share/pixmaps/dpzxbrowse.png"
           else
             cp build/src/chrome/app/theme/chromium/product_logo_256.png "$PKG_DIR/usr/share/pixmaps/dpzxbrowse.png"
           fi
 
-          # .desktop bestand maken voor het Linux Mint startmenu
           cat << 'EOF' > "$PKG_DIR/usr/share/applications/dpzxbrowse.desktop"
           [Desktop Entry]
           Version=1.0
@@ -148,7 +142,6 @@ jobs:
           StartupWMClass=dpzxbrowse
           EOF
 
-          # DEBIAN control bestand maken
           cat << 'EOF' > "$PKG_DIR/DEBIAN/control"
           Package: dpzxbrowse
           Version: 1.0.0
@@ -160,7 +153,6 @@ jobs:
           Description: DpzxBrowse - Custom Chromium-based web browser
           EOF
 
-          # Bouw het uiteindelijke .deb bestand
           fakeroot dpkg-deb --build "$PKG_DIR" dpzxbrowse_1.0.0_amd64.deb
 
       - name: Upload DpzxBrowse .deb Artifact
