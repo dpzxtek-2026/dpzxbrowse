@@ -1,12 +1,12 @@
-name: Build DpzxBrowse (Linux)
+name: Build DpzxBrowse (Linux .deb)
 
 on:
-  workflow_dispatch: # Handmatig starten via tabblad 'Actions'
+  workflow_dispatch:
 
 jobs:
   build-linux:
     runs-on: ubuntu-22.04
-    timeout-minutes: 345 # Stopt net voor de harde 360-minuten limiet zodat de cache veilig wordt opgeslagen
+    timeout-minutes: 345
 
     steps:
       - name: Free up disk space
@@ -18,13 +18,15 @@ jobs:
       - name: Checkout DpzxBrowse fork
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Install build dependencies & ImageMagick
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 ninja-build clang lld pkg-config \
+          sudo apt-get install -y python3 python3-packaging ninja-build clang lld pkg-config \
             libglib2.0-dev libnss3-dev libgtk-3-dev libxss-dev libasound2-dev \
             libdrm-dev libgbm-dev libatk-bridge2.0-dev libcups2-dev libxkbcommon-dev \
-            libpango1.0-dev libcairo2-dev libatspi2.0-dev ccache
+            libpango1.0-dev libcairo2-dev libatspi2.0-dev libcurl4-openssl-dev \
+            libpci-dev libpulse-dev libudev-dev libkrb5-dev libcap-dev \
+            ccache imagemagick dpkg-dev fakeroot
 
       - name: Restore & Save ccache
         uses: actions/cache@v4
@@ -41,50 +43,129 @@ jobs:
 
       - name: Download & Patch Chromium Source
         run: |
-          mkdir -p build/src
-          python3 utils/downloads.py retrieve -i downloads.ini -c build/download_cache
-          python3 utils/downloads.py unpack -i downloads.ini -c build/download_cache build/src
-          # Verwijder het download-archief direct om schijfruimte te besparen
+          mkdir -p build/src build/download_cache
+          # Zoek automatisch het juiste downloads.ini bestand in de repo
+          DL_INI=$(find . -maxdepth 3 -name "downloads.ini" | head -n 1)
+          echo "Using downloads file: $DL_INI"
+          python3 utils/downloads.py retrieve -i "$DL_INI" -c build/download_cache
+          python3 utils/downloads.py unpack -i "$DL_INI" -c build/download_cache build/src
           rm -rf build/download_cache
-          python3 utils/prune_binaries.py build/src pruning.list
-          python3 utils/patches.py apply build/src patches
-          python3 utils/domain_substitution.py apply -r domain_regex.list -f domain_substitution.list build/src
 
-      - name: Apply DpzxBrowse Branding (Name)
+          PRUNE_LIST=$(find . -maxdepth 3 -name "pruning.list" | head -n 1)
+          python3 utils/prune_binaries.py build/src "$PRUNE_LIST"
+
+          PATCH_DIR=$(find . -maxdepth 3 -type d -name "patches" | head -n 1)
+          python3 utils/patches.py apply build/src "$PATCH_DIR"
+
+          DOM_REGEX=$(find . -maxdepth 3 -name "domain_regex.list" | head -n 1)
+          DOM_SUB=$(find . -maxdepth 3 -name "domain_substitution.list" | head -n 1)
+          python3 utils/domain_substitution.py apply -r "$DOM_REGEX" -f "$DOM_SUB" build/src
+
+      - name: Apply DpzxBrowse Branding (Name & Custom Logo)
         run: |
-          # Vervangt 'Chromium' door 'DpzxBrowse' in de UI-teksten
+          # 1. Naam veranderen naar DpzxBrowse
           sed -i 's/>Chromium</>DpzxBrowse</g' build/src/chrome/app/chromium_strings.grd
+
+          # 2. Custom logo inbakken als logo.png aanwezig is in de hoofdmap
+          if [ -f "logo.png" ]; then
+            echo "Custom logo.png gevonden! Iconen genereren..."
+            for size in 16 24 32 48 64 128 256; do
+              convert logo.png -resize ${size}x${size} build/src/chrome/app/theme/chromium/product_logo_${size}.png || true
+              mkdir -p build/src/chrome/app/theme/default_100_percent/chromium
+              mkdir -p build/src/chrome/app/theme/default_200_percent/chromium
+              convert logo.png -resize ${size}x${size} build/src/chrome/app/theme/default_100_percent/chromium/product_logo_${size}.png || true
+            done
+          else
+            echo "Geen logo.png gevonden in hoofdmap, standaard iconen worden gebruikt."
+          fi
 
       - name: Configure GN & Build DpzxBrowse
         run: |
           mkdir -p build/src/out/Default
-          cat flags.gn > build/src/out/Default/args.gn
-          echo 'symbol_level=0' >> build/src/out/Default/args.gn
-          echo 'blink_symbol_level=0' >> build/src/out/Default/args.gn
-          echo 'enable_nacl=false' >> build/src/out/Default/args.gn
-          echo 'cc_wrapper="ccache"' >> build/src/out/Default/args.gn
+          FLAGS_FILE=$(find . -maxdepth 3 -name "flags.gn" | head -n 1)
+          cat "$FLAGS_FILE" > build/src/out/Default/args.gn
+          cat << 'EOF' >> build/src/out/Default/args.gn
+          symbol_level=0
+          blink_symbol_level=0
+          enable_nacl=false
+          is_component_build=false
+          use_lld=true
+          cc_wrapper="ccache"
+          EOF
+
           cd build/src
-          ./tools/gn/bootstrap/bootstrap.py --gn-gen-args="$(cat out/Default/args.gn)"
+          python3 tools/gn/bootstrap/bootstrap.py --gn-gen-args="$(cat out/Default/args.gn)"
           ninja -C out/Default chrome chrome_sandbox
 
-      - name: Package DpzxBrowse into tar.gz
+      - name: Build .deb Package for Linux Mint / Ubuntu / Debian
         if: success()
         run: |
-          mkdir -p dist/dpzxbrowse
+          PKG_DIR="deb_pkg/dpzxbrowse_1.0.0_amd64"
+          mkdir -p "$PKG_DIR/DEBIAN"
+          mkdir -p "$PKG_DIR/opt/dpzxbrowse"
+          mkdir -p "$PKG_DIR/usr/bin"
+          mkdir -p "$PKG_DIR/usr/share/applications"
+          mkdir -p "$PKG_DIR/usr/share/pixmaps"
+
+          # Kopieer gebouwde browserbestanden
           cp -r build/src/out/Default/chrome \
-                build/src/out/Default/chrome_sandbox \
                 build/src/out/Default/*.pak \
                 build/src/out/Default/*.bin \
                 build/src/out/Default/icudtl.dat \
                 build/src/out/Default/locales \
                 build/src/out/Default/*.so* \
-                dist/dpzxbrowse/ || true
-          mv dist/dpzxbrowse/chrome dist/dpzxbrowse/dpzxbrowse
-          tar -czvf DpzxBrowse-Linux-x64.tar.gz -C dist dpzxbrowse
+                "$PKG_DIR/opt/dpzxbrowse/" || true
 
-      - name: Upload DpzxBrowse Artifact
+          if [ -f "build/src/out/Default/chrome_sandbox" ]; then
+            cp build/src/out/Default/chrome_sandbox "$PKG_DIR/opt/dpzxbrowse/chrome-sandbox"
+            chmod 4755 "$PKG_DIR/opt/dpzxbrowse/chrome-sandbox"
+          fi
+
+          mv "$PKG_DIR/opt/dpzxbrowse/chrome" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
+          chmod +x "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
+
+          # Symlink zodat je 'dpzxbrowse' in de terminal kunt typen
+          ln -s /opt/dpzxbrowse/dpzxbrowse "$PKG_DIR/usr/bin/dpzxbrowse"
+
+          # Startmenu icoon kopiëren
+          if [ -f "logo.png" ]; then
+            cp logo.png "$PKG_DIR/usr/share/pixmaps/dpzxbrowse.png"
+          else
+            cp build/src/chrome/app/theme/chromium/product_logo_256.png "$PKG_DIR/usr/share/pixmaps/dpzxbrowse.png"
+          fi
+
+          # .desktop bestand maken voor het Linux Mint startmenu
+          cat << 'EOF' > "$PKG_DIR/usr/share/applications/dpzxbrowse.desktop"
+          [Desktop Entry]
+          Version=1.0
+          Name=DpzxBrowse
+          Comment=Custom Chromium Browser
+          Exec=/opt/dpzxbrowse/dpzxbrowse %U
+          Icon=dpzxbrowse
+          Terminal=false
+          Type=Application
+          Categories=Network;WebBrowser;
+          StartupWMClass=dpzxbrowse
+          EOF
+
+          # DEBIAN control bestand maken
+          cat << 'EOF' > "$PKG_DIR/DEBIAN/control"
+          Package: dpzxbrowse
+          Version: 1.0.0
+          Section: web
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0, libnss3, libasound2, libxss1, libgbm1
+          Maintainer: dpzxtek-2026
+          Description: DpzxBrowse - Custom Chromium-based web browser
+          EOF
+
+          # Bouw het uiteindelijke .deb bestand
+          fakeroot dpkg-deb --build "$PKG_DIR" dpzxbrowse_1.0.0_amd64.deb
+
+      - name: Upload DpzxBrowse .deb Artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: DpzxBrowse-Linux-x64
-          path: DpzxBrowse-Linux-x64.tar.gz
+          name: DpzxBrowse-Linux-DEB
+          path: dpzxbrowse_1.0.0_amd64.deb
