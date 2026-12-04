@@ -1,0 +1,90 @@
+name: Build DpzxBrowse (Linux)
+
+on:
+  workflow_dispatch: # Handmatig starten via tabblad 'Actions'
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 345 # Stopt net voor de harde 360-minuten limiet zodat de cache veilig wordt opgeslagen
+
+    steps:
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          docker system prune -af || true
+          df -h
+
+      - name: Checkout DpzxBrowse fork
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 ninja-build clang lld pkg-config \
+            libglib2.0-dev libnss3-dev libgtk-3-dev libxss-dev libasound2-dev \
+            libdrm-dev libgbm-dev libatk-bridge2.0-dev libcups2-dev libxkbcommon-dev \
+            libpango1.0-dev libcairo2-dev libatspi2.0-dev ccache
+
+      - name: Restore & Save ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: dpzxbrowse-linux-${{ github.run_id }}
+          restore-keys: |
+            dpzxbrowse-linux-
+
+      - name: Configure ccache
+        run: |
+          ccache --max-size=15G
+          ccache -z
+
+      - name: Download & Patch Chromium Source
+        run: |
+          mkdir -p build/src
+          python3 utils/downloads.py retrieve -i downloads.ini -c build/download_cache
+          python3 utils/downloads.py unpack -i downloads.ini -c build/download_cache build/src
+          # Verwijder het download-archief direct om schijfruimte te besparen
+          rm -rf build/download_cache
+          python3 utils/prune_binaries.py build/src pruning.list
+          python3 utils/patches.py apply build/src patches
+          python3 utils/domain_substitution.py apply -r domain_regex.list -f domain_substitution.list build/src
+
+      - name: Apply DpzxBrowse Branding (Name)
+        run: |
+          # Vervangt 'Chromium' door 'DpzxBrowse' in de UI-teksten
+          sed -i 's/>Chromium</>DpzxBrowse</g' build/src/chrome/app/chromium_strings.grd
+
+      - name: Configure GN & Build DpzxBrowse
+        run: |
+          mkdir -p build/src/out/Default
+          cat flags.gn > build/src/out/Default/args.gn
+          echo 'symbol_level=0' >> build/src/out/Default/args.gn
+          echo 'blink_symbol_level=0' >> build/src/out/Default/args.gn
+          echo 'enable_nacl=false' >> build/src/out/Default/args.gn
+          echo 'cc_wrapper="ccache"' >> build/src/out/Default/args.gn
+          cd build/src
+          ./tools/gn/bootstrap/bootstrap.py --gn-gen-args="$(cat out/Default/args.gn)"
+          ninja -C out/Default chrome chrome_sandbox
+
+      - name: Package DpzxBrowse into tar.gz
+        if: success()
+        run: |
+          mkdir -p dist/dpzxbrowse
+          cp -r build/src/out/Default/chrome \
+                build/src/out/Default/chrome_sandbox \
+                build/src/out/Default/*.pak \
+                build/src/out/Default/*.bin \
+                build/src/out/Default/icudtl.dat \
+                build/src/out/Default/locales \
+                build/src/out/Default/*.so* \
+                dist/dpzxbrowse/ || true
+          mv dist/dpzxbrowse/chrome dist/dpzxbrowse/dpzxbrowse
+          tar -czvf DpzxBrowse-Linux-x64.tar.gz -C dist dpzxbrowse
+
+      - name: Upload DpzxBrowse Artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DpzxBrowse-Linux-x64
+          path: DpzxBrowse-Linux-x64.tar.gz
