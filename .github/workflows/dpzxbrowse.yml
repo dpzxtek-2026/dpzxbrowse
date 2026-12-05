@@ -3,6 +3,9 @@ name: Build DpzxBrowse (Linux .deb)
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
@@ -14,18 +17,18 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y imagemagick dpkg-dev fakeroot curl tar xz-utils unzip python3
+          sudo apt-get install -y imagemagick dpkg-dev fakeroot curl unzip tar xz-utils python3
 
-      - name: Download & unpack prebuilt ungoogled-chromium
+      - name: Download & unpack full Linux browser package
         run: |
-          mkdir -p work/dl work/extracted
+          mkdir -p work/dl work/zip_out work/deb_root
 
           ASSET_URL=$(python3 - << 'EOF'
-          import json, re, urllib.request
+          import json, urllib.request
 
           url = ""
           for api_url in [
-              "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-binaries/releases?per_page=10",
+              "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-binaries/releases?per_page=30",
               "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-binaries/releases/latest",
           ]:
               try:
@@ -33,19 +36,30 @@ jobs:
                   with urllib.request.urlopen(req, timeout=20) as resp:
                       data = json.loads(resp.read().decode("utf-8", errors="ignore"))
                   releases = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+                  candidates = []
                   for rel in releases:
                       if not isinstance(rel, dict):
                           continue
                       for asset in rel.get("assets", []) or []:
                           name = (asset.get("name") or "").lower()
                           dl = asset.get("browser_download_url") or ""
-                          if dl and ("linux" in name or "appimage" in name or "deb" in name or "x86_64" in name or "amd64" in name):
-                              if not any(bad in name for bad in ["windows", "win32", "win64", "macos", "osx", "darwin", "arm64", "aarch64"]):
-                                  url = dl
-                                  break
-                      if url:
-                          break
-                  if url:
+                          size = asset.get("size") or 0
+                          if not dl or size < 40000000:
+                              continue
+                          if any(bad in name for bad in ["windows", "win32", "win64", "macos", "osx", "darwin", "arm64", "aarch64", "sandbox", "dbg", "symbols", "headless"]):
+                              continue
+                          if any(k in name for k in ["linux", "debian", "ubuntu", "x86_64", "amd64", "ungoogled", "chromium"]):
+                              score = 0
+                              if name.endswith(".deb"):
+                                  score += 30
+                              if name.endswith(".zip") or name.endswith(".tar.xz") or name.endswith(".tar.gz"):
+                                  score += 20
+                              if "amd64" in name or "x86_64" in name:
+                                  score += 10
+                              candidates.append((score, size, dl, name))
+                  if candidates:
+                      candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+                      url = candidates[0][2]
                       break
               except Exception:
                   pass
@@ -56,46 +70,60 @@ jobs:
 
           echo "Found ASSET_URL: $ASSET_URL"
           if [ -z "$ASSET_URL" ]; then
-            echo "Geen Linux asset gevonden via API."
+            echo "FOUT: Geen volledig Linux browser-pakket (>40 MB, zonder sandbox/dbg) gevonden."
             exit 1
           fi
 
-          curl -fSL "$ASSET_URL" -o work/dl/browser_archive
+          curl -fSL "$ASSET_URL" -o work/dl/release_pkg
+          ls -lh work/dl/release_pkg
 
           case "$ASSET_URL" in
-            *.tar.xz) tar -xf work/dl/browser_archive -C work/extracted ;;
-            *.tar.gz|*.tgz) tar -xzf work/dl/browser_archive -C work/extracted ;;
-            *.zip) unzip -q work/dl/browser_archive -d work/extracted ;;
-            *.deb) dpkg-deb -x work/dl/browser_archive work/extracted ;;
-            *) tar -xf work/dl/browser_archive -C work/extracted || cp work/dl/browser_archive work/extracted/ ;;
+            *.zip) unzip -q work/dl/release_pkg -d work/zip_out ;;
+            *.tar.xz) tar -xf work/dl/release_pkg -C work/zip_out ;;
+            *.tar.gz|*.tgz) tar -xzf work/dl/release_pkg -C work/zip_out ;;
+            *.deb) cp work/dl/release_pkg work/zip_out/browser.deb ;;
           esac
 
-          ls -la work/extracted
+          INNER_DEB=$(find work/zip_out -maxdepth 4 -type f -name "*.deb" ! -name "*sandbox*" | head -n 1)
+          if [ -n "$INNER_DEB" ]; then
+            echo "Unpacking inner deb: $INNER_DEB"
+            dpkg-deb -x "$INNER_DEB" work/deb_root
+          else
+            cp -a work/zip_out/. work/deb_root/
+          fi
+
+          find work/deb_root -maxdepth 5 -ls | head -n 60
 
       - name: Apply DpzxBrowse branding, logo & Google homepage
         run: |
+          CHROME_BIN=$(find work/deb_root -type f \( -name "chrome" -o -name "chromium" \) ! -name "*sandbox*" -size +10M | head -n 1)
+          if [ -z "$CHROME_BIN" ]; then
+            echo "FOUT: Geen grote chrome/chromium browser-binary (>10MB) gevonden in work/deb_root!"
+            exit 1
+          fi
+
+          SRC_DIR=$(dirname "$CHROME_BIN")
+          echo "Browser directory gevonden: $SRC_DIR"
+
           PKG_DIR="deb_pkg/dpzxbrowse_1.0.0_amd64"
-          mkdir -p "$PKG_DIR/DEBIAN"
+          rm -rf "$PKG_DIR"
+          mkdir -p "$PKG_DIR"
+          cp -a work/deb_root/. "$PKG_DIR/"
+
           mkdir -p "$PKG_DIR/opt/dpzxbrowse"
           mkdir -p "$PKG_DIR/usr/bin"
           mkdir -p "$PKG_DIR/usr/share/applications"
           mkdir -p "$PKG_DIR/usr/share/pixmaps"
           mkdir -p "$PKG_DIR/etc/chromium/policies/managed"
 
-          SRC_DIR=$(find work/extracted -maxdepth 4 -type f -name "chrome" | head -n 1 | xargs dirname 2>/dev/null || true)
-          if [ -z "$SRC_DIR" ]; then
-            SRC_DIR=$(find work/extracted -maxdepth 3 -mindepth 1 -type d | head -n 1)
-          fi
-          echo "Using extracted browser dir: $SRC_DIR"
-
-          if [ -n "$SRC_DIR" ] && [ -d "$SRC_DIR" ]; then
-            cp -a "$SRC_DIR/." "$PKG_DIR/opt/dpzxbrowse/"
-          fi
+          cp -a "$SRC_DIR/." "$PKG_DIR/opt/dpzxbrowse/"
 
           if [ -f "$PKG_DIR/opt/dpzxbrowse/chrome" ]; then
             mv "$PKG_DIR/opt/dpzxbrowse/chrome" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
+          elif [ -f "$PKG_DIR/opt/dpzxbrowse/chromium" ]; then
+            mv "$PKG_DIR/opt/dpzxbrowse/chromium" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
           fi
-          chmod +x "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse" || true
+          chmod +x "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
 
           cat << 'EOF' > "$PKG_DIR/usr/bin/dpzxbrowse"
           #!/usr/bin/env bash
@@ -134,6 +162,7 @@ jobs:
           StartupWMClass=dpzxbrowse
           EOF
 
+          mkdir -p "$PKG_DIR/DEBIAN"
           cat << 'EOF' > "$PKG_DIR/DEBIAN/control"
           Package: dpzxbrowse
           Version: 1.0.0
@@ -146,9 +175,23 @@ jobs:
           EOF
 
           fakeroot dpkg-deb --build "$PKG_DIR" dpzxbrowse_1.0.0_amd64.deb
+          ls -lh dpzxbrowse_1.0.0_amd64.deb
+
+          DEB_SIZE=$(stat -c%s dpzxbrowse_1.0.0_amd64.deb)
+          if [ "$DEB_SIZE" -lt 80000000 ]; then
+            echo "FOUT: .deb is nog steeds te klein ($DEB_SIZE bytes), hoofdbrowser ontbreekt!"
+            exit 1
+          fi
 
       - name: Upload DpzxBrowse .deb Artifact
         uses: actions/upload-artifact@v4
         with:
           name: DpzxBrowse-Linux-DEB
           path: dpzxbrowse_1.0.0_amd64.deb
+
+      - name: Publish GitHub Release v1.0.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: DpzxBrowse v1.0.0 (Linux)
+          files: dpzxbrowse_1.0.0_amd64.deb
