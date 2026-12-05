@@ -21,12 +21,17 @@ jobs:
       - name: Install build dependencies, GN & ImageMagick
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3 python3-packaging ninja-build generate-ninja clang lld llvm pkg-config \
+          sudo apt-get install -y python3 python3-packaging ninja-build clang lld llvm pkg-config \
             libglib2.0-dev libnss3-dev libgtk-3-dev libxss-dev libasound2-dev \
             libdrm-dev libgbm-dev libatk-bridge2.0-dev libcups2-dev libxkbcommon-dev \
             libpango1.0-dev libcairo2-dev libatspi2.0-dev libcurl4-openssl-dev \
             libpci-dev libpulse-dev libudev-dev libkrb5-dev libcap-dev \
-            ccache imagemagick dpkg-dev fakeroot
+            ccache imagemagick dpkg-dev fakeroot curl unzip
+
+          curl -L "https://chrome-infra-packages.appspot.com/dl/gn/gn/linux-amd64/+/latest" -o /tmp/gn.zip
+          sudo unzip -o /tmp/gn.zip gn -d /usr/local/bin/
+          sudo chmod +x /usr/local/bin/gn
+          gn --version
 
       - name: Restore & Save ccache
         uses: actions/cache@v4
@@ -64,16 +69,17 @@ jobs:
         run: |
           sed -i 's/>Chromium</>DpzxBrowse</g' build/src/chrome/app/chromium_strings.grd
 
-          if [ -f "logo.png" ]; then
-            echo "Custom logo.png gevonden! Iconen genereren..."
+          LOGO_FILE=$(find . -maxdepth 2 -iname "logo.png" | head -n 1)
+          if [ -n "$LOGO_FILE" ] && [ -f "$LOGO_FILE" ]; then
+            echo "Custom logo gevonden ($LOGO_FILE)! Iconen genereren..."
             mkdir -p build/src/chrome/app/theme/default_100_percent/chromium
             mkdir -p build/src/chrome/app/theme/default_200_percent/chromium
             for size in 16 24 32 48 64 128 256; do
-              convert logo.png -resize "${size}x${size}" "build/src/chrome/app/theme/chromium/product_logo_${size}.png" || true
-              convert logo.png -resize "${size}x${size}" "build/src/chrome/app/theme/default_100_percent/chromium/product_logo_${size}.png" || true
+              convert "$LOGO_FILE" -resize "${size}x${size}" "build/src/chrome/app/theme/chromium/product_logo_${size}.png" || true
+              convert "$LOGO_FILE" -resize "${size}x${size}" "build/src/chrome/app/theme/default_100_percent/chromium/product_logo_${size}.png" || true
             done
           else
-            echo "Geen logo.png gevonden in hoofdmap, standaard iconen worden gebruikt."
+            echo "Geen logo.png gevonden, standaard iconen worden gebruikt."
           fi
 
       - name: Configure GN & Build DpzxBrowse
@@ -134,8 +140,9 @@ jobs:
           }
           EOF
 
-          if [ -f "logo.png" ]; then
-            cp logo.png "$PKG_DIR/usr/share/pixmaps/dpzxbrowse.png"
+          LOGO_FILE=$(find . -maxdepth 2 -iname "logo.png" | head -n 1)
+          if [ -n "$LOGO_FILE" ] && [ -f "$LOGO_FILE" ]; then
+            cp "$LOGO_FILE" "$PKG_DIR/usr/share/pixmaps/dpzxbrowse.png"
           else
             cp build/src/chrome/app/theme/chromium/product_logo_256.png "$PKG_DIR/usr/share/pixmaps/dpzxbrowse.png"
           fi
