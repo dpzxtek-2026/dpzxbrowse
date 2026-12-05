@@ -1,4 +1,4 @@
-]name: Build DpzxBrowse (Linux .deb)
+name: Build DpzxBrowse (Linux .deb)
 
 on:
   workflow_dispatch:
@@ -11,7 +11,7 @@ jobs:
     steps:
       - name: Free up disk space
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /mnt/swapfile || true
           docker system prune -af || true
           df -h
 
@@ -38,7 +38,7 @@ jobs:
 
       - name: Configure ccache
         run: |
-          ccache --max-size=15G
+          ccache --max-size=25G
           ccache -z
 
       - name: Download & Patch Chromium Source
@@ -66,11 +66,11 @@ jobs:
 
           if [ -f "logo.png" ]; then
             echo "Custom logo.png gevonden! Iconen genereren..."
+            mkdir -p build/src/chrome/app/theme/default_100_percent/chromium
+            mkdir -p build/src/chrome/app/theme/default_200_percent/chromium
             for size in 16 24 32 48 64 128 256; do
-              convert logo.png -resize ${size}x${size} build/src/chrome/app/theme/chromium/product_logo_${size}.png || true
-              mkdir -p build/src/chrome/app/theme/default_100_percent/chromium
-              mkdir -p build/src/chrome/app/theme/default_200_percent/chromium
-              convert logo.png -resize ${size}x${size} build/src/chrome/app/theme/default_100_percent/chromium/product_logo_${size}.png || true
+              convert logo.png -resize "${size}x${size}" "build/src/chrome/app/theme/chromium/product_logo_${size}.png" || true
+              convert logo.png -resize "${size}x${size}" "build/src/chrome/app/theme/default_100_percent/chromium/product_logo_${size}.png" || true
             done
           else
             echo "Geen logo.png gevonden in hoofdmap, standaard iconen worden gebruikt."
@@ -105,6 +105,7 @@ jobs:
           mkdir -p "$PKG_DIR/usr/bin"
           mkdir -p "$PKG_DIR/usr/share/applications"
           mkdir -p "$PKG_DIR/usr/share/pixmaps"
+          mkdir -p "$PKG_DIR/etc/chromium/policies/managed"
 
           cp -r build/src/out/Default/chrome \
                 build/src/out/Default/*.pak \
@@ -123,6 +124,15 @@ jobs:
           chmod +x "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
 
           ln -s /opt/dpzxbrowse/dpzxbrowse "$PKG_DIR/usr/bin/dpzxbrowse"
+
+          cat << 'EOF' > "$PKG_DIR/etc/chromium/policies/managed/dpzxbrowse.json"
+          {
+            "HomepageLocation": "https://www.google.com",
+            "HomepageIsNewTabPage": false,
+            "RestoreOnStartup": 4,
+            "RestoreOnStartupURLs": ["https://www.google.com"]
+          }
+          EOF
 
           if [ -f "logo.png" ]; then
             cp logo.png "$PKG_DIR/usr/share/pixmaps/dpzxbrowse.png"
