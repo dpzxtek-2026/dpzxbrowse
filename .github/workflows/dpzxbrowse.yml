@@ -46,7 +46,7 @@ jobs:
           ccache --max-size=25G
           ccache -z
 
-      - name: Download & Patch Chromium Source for linux
+      - name: Download & Patch Chromium Source
         run: |
           mkdir -p build/src build/download_cache
           DL_INI=$(find . -maxdepth 3 -name "downloads.ini" | head -n 1)
@@ -85,12 +85,18 @@ jobs:
       - name: Configure GN & Build DpzxBrowse
         run: |
           mkdir -p build/src/out/Default
+          mkdir -p build/src/third_party/rust-toolchain
+          if [ ! -f build/src/third_party/rust-toolchain/VERSION ]; then
+            echo "rustc 1.80.0" > build/src/third_party/rust-toolchain/VERSION
+          fi
+
           FLAGS_FILE=$(find . -maxdepth 3 -name "flags.gn" | head -n 1)
           cat "$FLAGS_FILE" > build/src/out/Default/args.gn
           cat << 'EOF' >> build/src/out/Default/args.gn
           symbol_level=0
           blink_symbol_level=0
           enable_nacl=false
+          enable_rust=false
           is_component_build=false
           use_lld=true
           clang_base_path="/usr"
