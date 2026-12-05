@@ -14,14 +14,30 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y imagemagick dpkg-dev fakeroot curl
+          sudo apt-get install -y imagemagick dpkg-dev fakeroot curl jq tar xz-utils
 
-      - name: Download & unpack Chromium base package
+      - name: Download & unpack prebuilt ungoogled-chromium
         run: |
-          mkdir -p work/base work/extracted
-          cd work/base
-          apt-get download chromium
-          dpkg-deb -x chromium_*.deb ../extracted
+          mkdir -p work/dl work/extracted
+          ASSET_URL=$(curl -s "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-binaries/releases" \
+            | jq -r '[.[].assets[]? | select(.name | test("linux.*x86_64|amd64"; "i")) | select(.name | test("\\.(tar\\.xz|tar\\.gz|7z|zip)$"; "i"))][0].browser_download_url')
+
+          if [ -z "$ASSET_URL" ] || [ "$ASSET_URL" = "null" ]; then
+            ASSET_URL=$(curl -s "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-binaries/releases/latest" \
+              | jq -r '[.assets[]? | select(.name | test("linux"; "i"))][0].browser_download_url')
+          fi
+
+          echo "Downloading: $ASSET_URL"
+          curl -L "$ASSET_URL" -o work/dl/browser_archive
+
+          case "$ASSET_URL" in
+            *.tar.xz) tar -xf work/dl/browser_archive -C work/extracted ;;
+            *.tar.gz) tar -xzf work/dl/browser_archive -C work/extracted ;;
+            *.zip) unzip -q work/dl/browser_archive -d work/extracted ;;
+            *) tar -xf work/dl/browser_archive -C work/extracted || true ;;
+          esac
+
+          ls -la work/extracted
 
       - name: Apply DpzxBrowse branding, logo & Google homepage
         run: |
@@ -33,16 +49,20 @@ jobs:
           mkdir -p "$PKG_DIR/usr/share/pixmaps"
           mkdir -p "$PKG_DIR/etc/chromium/policies/managed"
 
-          if [ -d "work/extracted/usr/lib/chromium" ]; then
-            cp -a work/extracted/usr/lib/chromium/. "$PKG_DIR/opt/dpzxbrowse/"
+          SRC_DIR=$(find work/extracted -maxdepth 3 -type f -name "chrome" | head -n 1 | xargs dirname 2>/dev/null || true)
+          if [ -z "$SRC_DIR" ]; then
+            SRC_DIR=$(find work/extracted -maxdepth 3 -mindepth 1 -type d | head -n 1)
+          fi
+          echo "Using extracted browser dir: $SRC_DIR"
+
+          if [ -n "$SRC_DIR" ] && [ -d "$SRC_DIR" ]; then
+            cp -a "$SRC_DIR/." "$PKG_DIR/opt/dpzxbrowse/"
           fi
 
           if [ -f "$PKG_DIR/opt/dpzxbrowse/chrome" ]; then
             mv "$PKG_DIR/opt/dpzxbrowse/chrome" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
-          elif [ -f "$PKG_DIR/opt/dpzxbrowse/chromium" ]; then
-            mv "$PKG_DIR/opt/dpzxbrowse/chromium" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
           fi
-          chmod +x "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
+          chmod +x "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse" || true
 
           cat << 'EOF' > "$PKG_DIR/usr/bin/dpzxbrowse"
           #!/usr/bin/env bash
