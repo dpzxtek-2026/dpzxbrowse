@@ -46,7 +46,7 @@ jobs:
           ccache --max-size=25G
           ccache -z
 
-      - name: Download & Patch Chromium Source
+      - name: Download & Patch Chromium Source for linux
         run: |
           mkdir -p build/src build/download_cache
           DL_INI=$(find . -maxdepth 3 -name "downloads.ini" | head -n 1)
@@ -99,6 +99,7 @@ jobs:
           EOF
 
           cd build/src
+          python3 build/linux/sysroot_scripts/install-sysroot.py --arch=amd64
           gn gen out/Default
           ninja -C out/Default chrome chrome_sandbox
 
