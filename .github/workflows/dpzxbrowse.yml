@@ -17,99 +17,59 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y imagemagick dpkg-dev fakeroot curl unzip tar xz-utils python3
+          sudo apt-get install -y imagemagick dpkg-dev fakeroot curl python3
 
-      - name: Download & unpack full Linux browser package
+      - name: Download latest Debian amd64 ungoogled-chromium .deb
         run: |
-          mkdir -p work/dl work/zip_out work/deb_root
+          mkdir -p work/dl work/deb_root
+          BASE_URL="https://ungoogled-software.github.io/ungoogled-chromium-binaries/releases/debian_unportable/amd64"
 
-          ASSET_URL=$(python3 - << 'EOF'
-          import json, urllib.request
+          DEB_URL=$(python3 - << 'EOF'
+          import re, urllib.request
+          from urllib.parse import urljoin
 
-          url = ""
-          for api_url in [
-              "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-binaries/releases?per_page=30",
-              "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-binaries/releases/latest",
-          ]:
-              try:
-                  req = urllib.request.Request(api_url, headers={"User-Agent": "DpzxBrowse-Builder"})
-                  with urllib.request.urlopen(req, timeout=20) as resp:
-                      data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                  releases = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
-                  candidates = []
-                  for rel in releases:
-                      if not isinstance(rel, dict):
-                          continue
-                      for asset in rel.get("assets", []) or []:
-                          name = (asset.get("name") or "").lower()
-                          dl = asset.get("browser_download_url") or ""
-                          size = asset.get("size") or 0
-                          if not dl or size < 40000000:
-                              continue
-                          if any(bad in name for bad in ["windows", "win32", "win64", "macos", "osx", "darwin", "arm64", "aarch64", "sandbox", "dbg", "symbols", "headless"]):
-                              continue
-                          if any(k in name for k in ["linux", "debian", "ubuntu", "x86_64", "amd64", "ungoogled", "chromium"]):
-                              score = 0
-                              if name.endswith(".deb"):
-                                  score += 30
-                              if name.endswith(".zip") or name.endswith(".tar.xz") or name.endswith(".tar.gz"):
-                                  score += 20
-                              if "amd64" in name or "x86_64" in name:
-                                  score += 10
-                              candidates.append((score, size, dl, name))
-                  if candidates:
-                      candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
-                      url = candidates[0][2]
-                      break
-              except Exception:
-                  pass
+          base_url = "https://ungoogled-software.github.io/ungoogled-chromium-binaries/releases/debian_unportable/amd64/"
+          req = urllib.request.Request(base_url, headers={"User-Agent": "DpzxBrowse-Builder"})
+          with urllib.request.urlopen(req, timeout=25) as resp:
+              html = resp.read().decode("utf-8", errors="ignore")
 
-          print(url)
+          hrefs = re.findall(r'href=["\']([^"\']+\.deb)["\']', html, flags=re.IGNORECASE)
+          candidates = []
+          for h in hrefs:
+              low = h.lower()
+              if "ungoogled-chromium" in low and "amd64.deb" in low:
+                  if not any(bad in low for bad in ["sandbox", "dbg", "l10n", "headless", "chromedriver"]):
+                      candidates.append(urljoin(base_url, h))
+
+          # Pak de laatste/nieuwste kandidaat op de indexpagina
+          print(candidates[-1] if candidates else "")
           EOF
           )
 
-          echo "Found ASSET_URL: $ASSET_URL"
-          if [ -z "$ASSET_URL" ]; then
-            echo "FOUT: Geen volledig Linux browser-pakket (>40 MB, zonder sandbox/dbg) gevonden."
+          echo "Found DEB_URL: $DEB_URL"
+          if [ -z "$DEB_URL" ]; then
+            echo "FOUT: Kon geen ungoogled-chromium *_amd64.deb vinden op $BASE_URL"
             exit 1
           fi
 
-          curl -fSL "$ASSET_URL" -o work/dl/release_pkg
-          ls -lh work/dl/release_pkg
+          curl -fSL "$DEB_URL" -o work/dl/upstream.deb
+          ls -lh work/dl/upstream.deb
+          dpkg-deb -x work/dl/upstream.deb work/deb_root
 
-          case "$ASSET_URL" in
-            *.zip) unzip -q work/dl/release_pkg -d work/zip_out ;;
-            *.tar.xz) tar -xf work/dl/release_pkg -C work/zip_out ;;
-            *.tar.gz|*.tgz) tar -xzf work/dl/release_pkg -C work/zip_out ;;
-            *.deb) cp work/dl/release_pkg work/zip_out/browser.deb ;;
-          esac
-
-          INNER_DEB=$(find work/zip_out -maxdepth 4 -type f -name "*.deb" ! -name "*sandbox*" | head -n 1)
-          if [ -n "$INNER_DEB" ]; then
-            echo "Unpacking inner deb: $INNER_DEB"
-            dpkg-deb -x "$INNER_DEB" work/deb_root
-          else
-            cp -a work/zip_out/. work/deb_root/
-          fi
-
-          find work/deb_root -maxdepth 5 -ls | head -n 60
-
-      - name: Apply DpzxBrowse branding, logo & Google homepage
+      - name: Build DpzxBrowse .deb package
         run: |
-          CHROME_BIN=$(find work/deb_root -type f \( -name "chrome" -o -name "chromium" \) ! -name "*sandbox*" -size +10M | head -n 1)
+          CHROME_BIN=$(find work/deb_root -type f \( -name "chrome" -o -name "chromium" \) ! -name "*sandbox*" -size +20M | head -n 1)
           if [ -z "$CHROME_BIN" ]; then
-            echo "FOUT: Geen grote chrome/chromium browser-binary (>10MB) gevonden in work/deb_root!"
+            echo "FOUT: Geen grote chrome/chromium browser-binary (>20MB) gevonden in upstream .deb!"
             exit 1
           fi
 
           SRC_DIR=$(dirname "$CHROME_BIN")
-          echo "Browser directory gevonden: $SRC_DIR"
+          echo "Using browser dir: $SRC_DIR"
 
           PKG_DIR="deb_pkg/dpzxbrowse_1.0.0_amd64"
           rm -rf "$PKG_DIR"
-          mkdir -p "$PKG_DIR"
-          cp -a work/deb_root/. "$PKG_DIR/"
-
+          mkdir -p "$PKG_DIR/DEBIAN"
           mkdir -p "$PKG_DIR/opt/dpzxbrowse"
           mkdir -p "$PKG_DIR/usr/bin"
           mkdir -p "$PKG_DIR/usr/share/applications"
@@ -162,7 +122,6 @@ jobs:
           StartupWMClass=dpzxbrowse
           EOF
 
-          mkdir -p "$PKG_DIR/DEBIAN"
           cat << 'EOF' > "$PKG_DIR/DEBIAN/control"
           Package: dpzxbrowse
           Version: 1.0.0
@@ -171,7 +130,7 @@ jobs:
           Architecture: amd64
           Depends: libgtk-3-0, libnss3, libgbm1, libxss1
           Maintainer: dpzxtek-2026
-          Description: DpzxBrowse - Custom branded Chromium browser
+          Description: DpzxBrowse - Custom branded ungoogled-chromium browser
           EOF
 
           fakeroot dpkg-deb --build "$PKG_DIR" dpzxbrowse_1.0.0_amd64.deb
@@ -179,7 +138,7 @@ jobs:
 
           DEB_SIZE=$(stat -c%s dpzxbrowse_1.0.0_amd64.deb)
           if [ "$DEB_SIZE" -lt 80000000 ]; then
-            echo "FOUT: .deb is nog steeds te klein ($DEB_SIZE bytes), hoofdbrowser ontbreekt!"
+            echo "FOUT: .deb is te klein ($DEB_SIZE bytes)."
             exit 1
           fi
 
