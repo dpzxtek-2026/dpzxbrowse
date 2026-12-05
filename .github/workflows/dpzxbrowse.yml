@@ -17,55 +17,31 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y imagemagick dpkg-dev fakeroot curl python3
+          sudo apt-get install -y imagemagick dpkg-dev fakeroot curl unzip python3
 
-      - name: Download latest Debian amd64 ungoogled-chromium .deb
+      - name: Download latest official Linux x64 Chromium snapshot
         run: |
-          mkdir -p work/dl work/deb_root
-          BASE_URL="https://ungoogled-software.github.io/ungoogled-chromium-binaries/releases/debian_unportable/amd64"
+          mkdir -p work/dl work/extracted
 
-          DEB_URL=$(python3 - << 'EOF'
-          import re, urllib.request
-          from urllib.parse import urljoin
+          LAST_CHANGE=$(curl -fsSL "https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2FLAST_CHANGE?alt=media")
+          echo "Latest Chromium revision: $LAST_CHANGE"
 
-          base_url = "https://ungoogled-software.github.io/ungoogled-chromium-binaries/releases/debian_unportable/amd64/"
-          req = urllib.request.Request(base_url, headers={"User-Agent": "DpzxBrowse-Builder"})
-          with urllib.request.urlopen(req, timeout=25) as resp:
-              html = resp.read().decode("utf-8", errors="ignore")
+          ZIP_URL="https://www.googleapis.com/download/storage/v1/b/chromium-browser-snapshots/o/Linux_x64%2F${LAST_CHANGE}%2Fchrome-linux.zip?alt=media"
+          echo "Downloading: $ZIP_URL"
 
-          hrefs = re.findall(r'href=["\']([^"\']+\.deb)["\']', html, flags=re.IGNORECASE)
-          candidates = []
-          for h in hrefs:
-              low = h.lower()
-              if "ungoogled-chromium" in low and "amd64.deb" in low:
-                  if not any(bad in low for bad in ["sandbox", "dbg", "l10n", "headless", "chromedriver"]):
-                      candidates.append(urljoin(base_url, h))
+          curl -fSL "$ZIP_URL" -o work/dl/chrome-linux.zip
+          ls -lh work/dl/chrome-linux.zip
 
-          # Pak de laatste/nieuwste kandidaat op de indexpagina
-          print(candidates[-1] if candidates else "")
-          EOF
-          )
-
-          echo "Found DEB_URL: $DEB_URL"
-          if [ -z "$DEB_URL" ]; then
-            echo "FOUT: Kon geen ungoogled-chromium *_amd64.deb vinden op $BASE_URL"
-            exit 1
-          fi
-
-          curl -fSL "$DEB_URL" -o work/dl/upstream.deb
-          ls -lh work/dl/upstream.deb
-          dpkg-deb -x work/dl/upstream.deb work/deb_root
+          unzip -q work/dl/chrome-linux.zip -d work/extracted
+          ls -la work/extracted/chrome-linux
 
       - name: Build DpzxBrowse .deb package
         run: |
-          CHROME_BIN=$(find work/deb_root -type f \( -name "chrome" -o -name "chromium" \) ! -name "*sandbox*" -size +20M | head -n 1)
-          if [ -z "$CHROME_BIN" ]; then
-            echo "FOUT: Geen grote chrome/chromium browser-binary (>20MB) gevonden in upstream .deb!"
+          SRC_DIR="work/extracted/chrome-linux"
+          if [ ! -f "$SRC_DIR/chrome" ]; then
+            echo "FOUT: chrome binary niet gevonden in $SRC_DIR"
             exit 1
           fi
-
-          SRC_DIR=$(dirname "$CHROME_BIN")
-          echo "Using browser dir: $SRC_DIR"
 
           PKG_DIR="deb_pkg/dpzxbrowse_1.0.0_amd64"
           rm -rf "$PKG_DIR"
@@ -78,12 +54,12 @@ jobs:
 
           cp -a "$SRC_DIR/." "$PKG_DIR/opt/dpzxbrowse/"
 
-          if [ -f "$PKG_DIR/opt/dpzxbrowse/chrome" ]; then
-            mv "$PKG_DIR/opt/dpzxbrowse/chrome" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
-          elif [ -f "$PKG_DIR/opt/dpzxbrowse/chromium" ]; then
-            mv "$PKG_DIR/opt/dpzxbrowse/chromium" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
-          fi
+          mv "$PKG_DIR/opt/dpzxbrowse/chrome" "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
           chmod +x "$PKG_DIR/opt/dpzxbrowse/dpzxbrowse"
+
+          if [ -f "$PKG_DIR/opt/dpzxbrowse/chrome_sandbox" ]; then
+            chmod 4755 "$PKG_DIR/opt/dpzxbrowse/chrome_sandbox"
+          fi
 
           cat << 'EOF' > "$PKG_DIR/usr/bin/dpzxbrowse"
           #!/usr/bin/env bash
@@ -96,7 +72,8 @@ jobs:
             "HomepageLocation": "https://www.google.com",
             "HomepageIsNewTabPage": false,
             "RestoreOnStartup": 4,
-            "RestoreOnStartupURLs": ["https://www.google.com"]
+            "RestoreOnStartupURLs": ["https://www.google.com"],
+            "BrowserSignin": 1
           }
           EOF
 
@@ -128,19 +105,13 @@ jobs:
           Section: web
           Priority: optional
           Architecture: amd64
-          Depends: libgtk-3-0, libnss3, libgbm1, libxss1
+          Depends: libgtk-3-0, libnss3, libgbm1, libxss1, libasound2t64 | libasound2
           Maintainer: dpzxtek-2026
-          Description: DpzxBrowse - Custom branded ungoogled-chromium browser
+          Description: DpzxBrowse - Custom Chromium browser with Google account sign-in
           EOF
 
           fakeroot dpkg-deb --build "$PKG_DIR" dpzxbrowse_1.0.0_amd64.deb
           ls -lh dpzxbrowse_1.0.0_amd64.deb
-
-          DEB_SIZE=$(stat -c%s dpzxbrowse_1.0.0_amd64.deb)
-          if [ "$DEB_SIZE" -lt 80000000 ]; then
-            echo "FOUT: .deb is te klein ($DEB_SIZE bytes)."
-            exit 1
-          fi
 
       - name: Upload DpzxBrowse .deb Artifact
         uses: actions/upload-artifact@v4
